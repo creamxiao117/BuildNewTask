@@ -70,10 +70,12 @@ This lets any later agent see how many windows the task crossed and what each di
 
 ## Scheduling Notes
 
-- `scheduledAt` must be a real future timestamp. **Default = now + 15 seconds** (the new window fires 15s after creation). Seconds precision is required — get it from the shell, never calculate by hand:
-  - Linux/macOS: `date -d '+15 sec' +%Y-%m-%dT%H:%M:%S`
-  - PowerShell: `[DateTimeOffset]::Now.AddSeconds(15).ToString('yyyy-MM-ddTHH:mm:ss')`
+- **CRITICAL — create the automation LAST.** Do all preparation first (freeze WORK.md, append RUNLOG records, set `cwds`, etc.), then compute `scheduledAt` and call `automation_update` as the final action. If you schedule first and then do prep, the window can fire before state is ready.
+- `scheduledAt` must be a real future timestamp. **Default = now + 30 seconds** (the new window fires 30s after creation, giving a safety margin over prep time). Seconds precision is required — compute it at scheduling time from the shell, never calculate by hand:
+  - Linux/macOS: `date -d '+30 sec' +%Y-%m-%dT%H:%M:%S`
+  - PowerShell: `[DateTimeOffset]::Now.AddSeconds(30).ToString('yyyy-MM-ddTHH:mm:ss')`
 - **Failure retry:** if the relay window fails, it self-schedules exactly one retry at `now + 10s` (same template). The `relay-retry=1` flag in WORK.md caps retries at one attempt. See "Retry Protocol" above (inside the prompt template).
+- **Name convention:** the one-time automation `name` must use the `接力-` prefix, e.g. `接力-<task-slug>`.
 - One-time automations run exactly once; they are not recurring. For periodic relays use `scheduleType="recurring"` with an `rrule` instead.
 - Set `cwds` to the project directory so the new window opens in the right workspace.
 - Optional `validFrom` / `validUntil` bound the relay window.
