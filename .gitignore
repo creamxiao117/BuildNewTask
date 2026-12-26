@@ -1,0 +1,9 @@
+# larzvault / secrets
+
+# --- larzvault encrypted credentials vault ---
+# 集中存放在 D:\AIwork\secrets.vault；任何项目里的副本都不应提交
+*.vault
+secrets.vault
+.env
+.env.*
+!.env.example

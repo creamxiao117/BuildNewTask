@@ -1,52 +1,52 @@
 ---
 name: build-new-task
 agent_created: true
-description: Use this skill to open a brand-new task window and hand off the current (or a previous) task without losing state. It freezes task state into a single source-of-truth file (WORK.md), then schedules a ONE-TIME automation (automation_update, scheduleType=once) that fires 30 seconds later in a fresh window and continues from that file. If the relay fails, it self-schedules exactly one retry 10 seconds later. Trigger when context nears capacity (red zone, 75 percent plus), a session ends mid-task, or a long task must move to a clean window.
+description: Open a brand-new task window and hand off the current or previous task with zero state loss across WorkBuddy, Antigravity, OpenAI Codex CLI, and Pi Agent. Freezes state into WORK.md, appends RUNLOG.md audit entries, and schedules a one-time relay 30 seconds later (last action). On hard failure, self-schedules one retry 10 seconds later capped by relay-retry=1. Trigger when context nears capacity (red zone, 65 percent plus), a session ends mid-task, or a long task moves to a clean window.
 ---
 
-# BuildNewTask
+# BuildNewTask v2.0 (4-Host Task Relay)
 
-## Overview
-
-Build a new task window and relay work across conversation boundaries with zero state loss. The skill freezes the current task state into `WORK.md` (the only source of current state), then creates a **one-time automation** that opens a fresh window 30s later and continues from that file. On hard failure, the relay window self-schedules exactly one retry 10s later. Optionally appends start/end records to `RUNLOG.md` so every cross-window handoff is auditable.
-
-Use it whenever: context is full (red zone), a session ends mid-task, or a multi-session task must continue in a clean window.
+Hand off long-running tasks across clean conversation windows with zero state loss and auditable `RUNLOG.md` records. Supported hosts: **WorkBuddy**, **Antigravity**, **OpenAI Codex CLI (`codex`)**, and **Pi Agent (`pi`)**.
 
 ## When To Use
 
-- Context budget enters the red zone (>75%): stop expansive reads, freeze state, build the new task window.
-- A long-running or multi-session task needs to continue in a fresh window.
-- A task was interrupted and must resume from a known checkpoint.
-- You want to "open a new task" that picks up exactly where an old one left off.
+- Context budget enters the red zone (65 percent plus): stop expansive reads, freeze state, launch a fresh window.
+- A multi-session task or Vibe v4.0 slice finishes and the next slice should start cleanly.
+- A session was interrupted and must resume strictly from `WORK.md`.
+
+## Host Routing Table
+
+| Host | Skill Install Path | One-Time Relay Mechanism (`now + 30s`, last action) |
+| :--- | :--- | :--- |
+| **WorkBuddy** | `~/.workbuddy/skills/build-new-task` | `automation_update(mode="create", scheduleType="once", scheduledAt=..., name="接力-<slug>", cwds=..., status="ACTIVE")` |
+| **Antigravity** | `~/.gemini/config/skills/build-new-task` | `schedule(DurationSeconds=30)` then `POST ConversationService/CreateConversation` (UTF-8 JSON, `title="接力-<slug>"`) |
+| **OpenAI Codex CLI** | `~/.codex/skills/build-new-task` | `scripts/relay-launch.ps1 -TargetHost codex -ProjectDir <dir> -Slug <slug> -DelaySec 30` (`codex exec` via detached worker) |
+| **Pi Agent** | `~/.pi/agent/skills/build-new-task` | `scripts/relay-launch.ps1 -TargetHost pi -ProjectDir <dir> -Slug <slug> -DelaySec 30` (`pi -p` via detached worker) |
+
+Exact flags, headers, env vars, and cross-host handoff notes: [references/hosts.md](references/hosts.md).
 
 ## Workflow
 
-### Step 1 — Freeze state into WORK.md
+### Step 1 — Freeze State into `WORK.md`
 
-Write (or update) `WORK.md` at the project root. This is the only source of current state. Follow the template in `references/workflow.md` (section "WORK.md Template"). Include: goal, what's done, current state/blockers, next steps, key files/entities, constraints. Keep it self-contained so a fresh window can act without the original conversation.
+Update `WORK.md` at the project root (the sole source of current state; template in [references/workflow.md](references/workflow.md)). Include goal, completed items, current state/blockers, self-contained next steps, key files/entities, constraints, and a dated checkpoint under `接力记录`. Preserve useful history — do not create parallel state files (`SPEC.md` / `PROGRESS.md`).
 
-If `WORK.md` already exists, update the relevant sections in place — do not overwrite useful history; append a dated checkpoint to the "接力记录" section if needed.
+### Step 2 — Run Quality Gate (if Vibe v4.0 Repo)
 
-### Step 2 — Build the new task window (one-time automation) — DO THIS LAST
+If the repository uses Vibe v4.0 (`Justfile` / `vibe.just` + `contracts/.lock`), run `just verify` before leaving. Never tamper with `contracts/.lock` or locked contract files.
 
-> **CRITICAL — create the automation only after ALL preparation is finished.** Compute `scheduledAt` and call `automation_update` as the **very last action**. If you schedule it first and then spend time freezing WORK.md or doing other prep, the 30s window can fire before state is ready. Order: prep everything first, then schedule.
+### Step 3 — Schedule & Launch the New Window — DO THIS LAST
 
-Call `automation_update` with `mode="create"`:
+> **CRITICAL — create the relay only AFTER all writes and checks are complete.** Compute `scheduledAt` from the shell (never hand-calculate) and trigger the relay as the **final action** of the window.
 
-- `name`: **must use the `接力-` prefix**, e.g. `接力-<task-slug>`.
-- `scheduleType`: `"once"`.
-- `scheduledAt`: ISO-8601 timestamp **30 seconds** in the future — seconds precision required. Compute it at this moment (after prep is done), from the shell (never hardcode):
-  - Linux/macOS: `date -d '+30 sec' +%Y-%m-%dT%H:%M:%S`
-  - PowerShell: `[DateTimeOffset]::Now.AddSeconds(30).ToString('yyyy-MM-ddTHH:mm:ss')`
-- **Failure retry (exactly once):** if the relay window fails, it self-schedules one retry automation at `now + 10s` using the same prompt. A `relay-retry=1` flag in WORK.md caps retries at one attempt. See `references/workflow.md` → "Retry Protocol".
-- `prompt`: the continuation prompt from `references/workflow.md` (section "Automation Prompt Template"). It must instruct the new window to read WORK.md and continue.
-- `cwds`: comma-separated working directory of the project (so the new window lands in the right place).
-- `status`: `"ACTIVE"`.
-
-### Step 3 — Let the new task window run
-
-The one-time automation fires 30s after creation, in its own fresh context, reads `WORK.md`, and continues the task. It updates `WORK.md` as it progresses. If the project uses `RUNLOG.md`, it also appends start/end records (see `references/workflow.md`) so every cross-window relay is auditable. If the relay window fails, it self-schedules exactly one retry 10s later (capped by the `relay-retry=1` flag). If context fills again, it repeats Step 1–2 to chain another new task window (self-sustaining handoff).
+- Naming convention: `接力-<task-slug>`.
+- Default delay: **30 seconds** (`now + 30s`, seconds precision via shell).
+- Failure retry: **exactly 1 attempt** at `now + 10s` on unrecoverable hard failure, capped by `relay-retry=1` in `WORK.md`. Never write `relay-retry=1` on normal completion or normal chain relay.
+- Prompt template & `RUNLOG.md` dual-entry format: [references/workflow.md](references/workflow.md).
+- Default to relaying on the same host; pass a different `-TargetHost` only when intentionally handing off across hosts.
 
 ## Resources
 
-- `references/workflow.md` — WORK.md template, automation prompt template, retry protocol, scheduling notes, and edge cases.
+- [references/workflow.md](references/workflow.md) — `WORK.md` template, universal prompt template, `RUNLOG.md` convention, retry protocol, and Vibe v4.0 compatibility rules.
+- [references/hosts.md](references/hosts.md) — Exact verified adapters for WorkBuddy, Antigravity, Codex CLI, and Pi Agent.
+- [scripts/relay-launch.ps1](scripts/relay-launch.ps1) — Detached delayed launcher (`-TargetHost codex|pi|antigravity`, `-DryRun`).
