@@ -1,13 +1,29 @@
-# BuildNewTask v2.0 — 4-Host Relay Adapters
+# BuildNewTask v2.1 — 4-Host Relay Adapters
 
-Verified host-specific invocation contracts (Windows `pwsh` 7+ primary).
+Verified host-specific invocation contracts (Windows `pwsh` 7+ primary). All 4 hosts share the same rule: **generate `HANDOFF-v<N>.md` first, put its exact absolute file path on line 1 of the new chat (never `@HANDOFF.md`), and prune older versions after commit & push**.
+
+---
+
+## 0. Version Helper (`scripts/handoff-manager.ps1`)
+
+```powershell
+# Allocate next version before writing a handoff doc
+pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/handoff-manager.ps1" -Action next -ProjectDir "<project-dir>"
+
+# Inspect latest existing version
+pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/handoff-manager.ps1" -Action latest -ProjectDir "<project-dir>"
+
+# After commit & push: keep only the latest baseline HANDOFF-v<N>.md
+pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/handoff-manager.ps1" -Action prune -ProjectDir "<project-dir>" -DryRun
+pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/handoff-manager.ps1" -Action prune -ProjectDir "<project-dir>"
+```
 
 ---
 
 ## 1. WorkBuddy (Native One-Time Automation)
 
 - **Skill dir**: `~/.workbuddy/skills/build-new-task`
-- **Launch** (after all prep writes succeed):
+- **Launch** (after writing `HANDOFF-v<N>.md` and finishing checks):
   - Tool: `automation_update`
   - `mode`: `"create"`
   - `name`: `"接力-<task-slug>"`
@@ -15,7 +31,7 @@ Verified host-specific invocation contracts (Windows `pwsh` 7+ primary).
   - `scheduledAt`: shell timestamp `now + 30s` (`yyyy-MM-ddTHH:mm:ss`)
   - `cwds`: project root path
   - `status`: `"ACTIVE"`
-  - `prompt`: universal template from `references/workflow.md`
+  - `prompt`: universal template from `references/workflow.md` (line 1 = `交接文档：<project-dir>\HANDOFF-v<N>.md`)
 
 ---
 
@@ -32,50 +48,42 @@ Verified host-specific invocation contracts (Windows `pwsh` 7+ primary).
      - `Connect-Protocol-Version: 1`
      - `x-antigravity-csrf-token: $env:ANTIGRAVITY_CSRF_TOKEN`
      Body:
-     `{"projectId":"...","title":"接力-<slug>","model":"flash","tags":["relay","build-new-task"],"prompt":[{"text":"..."}]}`
+     `{"projectId":"...","title":"接力-<slug>","model":"flash","tags":["relay","build-new-task"],"prompt":[{"text":"交接文档：<project-dir>\\HANDOFF-v<N>.md\n..."}]}`
   3. Optional audit: poll `ConversationService/GetConversation` via `schedule(DurationSeconds=25)` until `RUN_STATE_IDLE`.
-- **Direct helper**: `scripts/relay-launch.ps1 -TargetHost antigravity -ProjectDir <dir> -Slug <slug> -DelaySec 0` (immediate RPC when env vars are present) or `-DryRun`.
+- **Direct helper**: `scripts/relay-launch.ps1 -TargetHost antigravity -ProjectDir <dir> -Slug <slug> -DelaySec 0` (auto-discovers latest `HANDOFF-v*.md`, or pass `-HandoffFile`).
 
 ---
 
 ## 3. OpenAI Codex CLI (`codex`)
 
 - **Skill dir**: `~/.codex/skills/build-new-task`
-- **Verified CLI** (`codex-cli 0.180.0`): non-interactive `codex exec`
 - **Launch** (detached delayed worker, returns immediately):
   ```powershell
   pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/relay-launch.ps1" `
     -TargetHost codex -ProjectDir "<project-dir>" -Slug "<slug>" -DelaySec 30
   ```
-- **Underlying invocation** (after `DelaySec` sleep):
-  ```powershell
-  Get-Content -Raw -Encoding utf8 "<prompt-file>" | `
-    codex exec -C "<project-dir>" -s workspace-write --approve-for-me -o "<last-msg-file>" -
-  ```
-  - Pass `-Model <model>` to forward `--model <model>`.
-  - Uses `--skip-git-repo-check` automatically when `<project-dir>/.git` is absent.
-  - Logs & prompt file stored under `%TEMP%\build-new-task-logs\`.
+- Optional flags: `-HandoffFile "<path>"`, `-Model <model>`, `-DryRun`.
+- Auto-discovers the highest `HANDOFF-v*.md` in `<project-dir>` and passes it on line 1 via stdin UTF-8 prompt.
+- Uses `--skip-git-repo-check` automatically when `<project-dir>/.git` is absent.
+- Logs & prompt file stored under `%TEMP%\build-new-task-logs\`.
 
 ---
 
 ## 4. Pi Agent (`pi`)
 
 - **Skill dir**: `~/.pi/agent/skills/build-new-task`
-- **Verified CLI** (`pi 1.11.0`): non-interactive `pi -p`
 - **Launch** (detached delayed worker, returns immediately):
   ```powershell
   pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/relay-launch.ps1" `
     -TargetHost pi -ProjectDir "<project-dir>" -Slug "<slug>" -DelaySec 30
   ```
-- **Underlying invocation** (after `DelaySec` sleep, via `.NET` `ProcessStartInfo.ArgumentList` with `WorkingDirectory = <project-dir>`):
-  ```text
-  pi -p --name "接力-<slug>" --session-id "relay-<slug>-<ts>" --approve --mode text [--model <model>] -- <prompt>
-  ```
-  - stdout & stderr captured to `%TEMP%\build-new-task-logs\relay-pi-<slug>-<ts>.log`.
-  - Pass `-Model <provider/id>` when overriding the default model.
+- Optional flags: `-HandoffFile "<path>"`, `-Model <provider/id>`, `-DryRun`.
+- Auto-discovers the highest `HANDOFF-v*.md` in `<project-dir>` and passes the explicit path on line 1 via `-- <prompt>`.
+- stdout & stderr captured to `%TEMP%\build-new-task-logs\relay-pi-<slug>-<ts>-pi.log`.
 
 ---
 
-## Cross-Host Handoff
+## Cross-Host Handoff (Automated & Manual GUI)
 
-To hand off across hosts (e.g., from Antigravity to Codex or Pi), freeze `WORK.md` and `RUNLOG.md` first, run `just verify` if applicable, then call `scripts/relay-launch.ps1 -TargetHost <codex|pi|antigravity> ...` as the final action. Always run with `-DryRun` first when testing a new project path.
+- **Automated CLI relay**: Write `HANDOFF-v<N>.md` (and sync `WORK.md` if present), run `just verify` / `just audit-check` if applicable, then run `scripts/relay-launch.ps1 -TargetHost <codex|pi|antigravity> ...` (`-DryRun` first when testing a new project path).
+- **Manual cross-GUI switch**: Always output the full absolute path `<project-dir>\HANDOFF-v<N>.md` plus the copy-paste starter block from `references/workflow.md` so the user can paste it straight into any fresh chat window.
