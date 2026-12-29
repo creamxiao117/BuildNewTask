@@ -1,59 +1,61 @@
 ---
 name: build-new-task
 agent_created: true
-description: Hand off tasks seamlessly across clean conversation windows (same host or across WorkBuddy, Antigravity, OpenAI Codex CLI, and Pi Agent) by generating a versioned root handoff doc HANDOFF-v<N>.md, placing its exact absolute file path on line 1 of the new chat (never @HANDOFF.md), and pruning older versions after commit & push to keep only the latest baseline.
+description: >-
+  版本化交接、换窗口、上下文接力。Orca 内优先在同工作区新建原生 Codex 聊天。
+  兼容 WorkBuddy、Antigravity、独立 Codex CLI 和 Pi。
+  首行传递 HANDOFF-v<N>.md 绝对路径。
 ---
 
-# BuildNewTask v2.1 (Versioned `HANDOFF-v<N>.md` 4-Host Relay)
+# BuildNewTask v2.2 · 版本化接力
 
-Hand off long-running tasks across clean conversation windows with zero state loss, versioned handoff docs, and auditable `RUNLOG.md` records. Supported hosts: **WorkBuddy**, **Antigravity**, **OpenAI Codex CLI (`codex`)**, and **Pi Agent (`pi`)**.
+## 1. 生成交接文档
 
-## Core Rules
-
-1. **Always generate a versioned `HANDOFF-v<N>.md`** at the project root for **ALL** projects (Greenfield `SPEC.md`, Legacy `-NoHttp` `WORK.md`, or plain repos). Each intermediate handoff increments `v<N>` (`max + 1`); if the project uses `WORK.md`, keep `WORK.md` synced alongside it.
-2. **Put the exact file path on line 1 — NEVER `@HANDOFF.md`**: In Antigravity and similar clients, `@` only resolves rules and conversations, not arbitrary repo files. Start every new conversation prompt with `交接文档：<project-dir>\HANDOFF-v<N>.md`.
-3. **Prune to the single latest baseline after commit & push**: Once changes are committed and pushed, delete older intermediate `HANDOFF-v*.md` files so only the latest `baseline` version remains.
-
-## Host Routing Table
-
-| Host | Skill Install Path | One-Time Relay Mechanism (`now + 30s`, last action) |
-| :--- | :--- | :--- |
-| **WorkBuddy** | `~/.workbuddy/skills/build-new-task` | `automation_update(mode="create", scheduleType="once", scheduledAt=..., name="接力-<slug>", cwds=..., status="ACTIVE")` |
-| **Antigravity** | `~/.gemini/config/skills/build-new-task` | `schedule(DurationSeconds=30)` then `POST ConversationService/CreateConversation` (UTF-8 JSON, `title="接力-<slug>"`) |
-| **OpenAI Codex CLI** | `~/.codex/skills/build-new-task` | `scripts/relay-launch.ps1 -TargetHost codex -ProjectDir <dir> -Slug <slug> -DelaySec 30` |
-| **Pi Agent** | `~/.pi/agent/skills/build-new-task` | `scripts/relay-launch.ps1 -TargetHost pi -ProjectDir <dir> -Slug <slug> -DelaySec 30` |
-
-Exact flags, headers, env vars, and manual cross-GUI switching: [references/hosts.md](references/hosts.md).
-
-## Workflow
-
-### Step 1 — Generate Versioned `HANDOFF-v<N>.md`
-
-Run `scripts/handoff-manager.ps1 -Action next -ProjectDir "<project-dir>"` to compute `NEXT_VERSION` and `NEXT_FILE`. Write the self-contained handoff doc using the template in [references/workflow.md](references/workflow.md) (include settled decisions, uncommitted diff summary, latest `V-xxx` / `INC-xxx` IDs, key files, and concrete next steps). If the repo uses `WORK.md`, sync it too.
-
-### Step 2 — Run Quality Gate (if Vibe v4.0 / AutoDeBug Repo)
-
-If the repository uses Vibe v4.0 (`Justfile` / `vibe.just` + `contracts/.lock`), run `just verify` (and record latest `just audit-check` receipt if AutoDeBug is configured) before leaving. Never modify `contracts/.lock`, locked contracts, or `.autodebug/`.
-
-### Step 3 — Start New Window with Exact File Path on Line 1 (LAST ACTION)
-
-- **Auto-relay (same host or CLI cross-host)**: Trigger the relay only **after** all writes and checks finish, using `now + 30s` computed from the shell. `relay-launch.ps1` auto-discovers the highest `HANDOFF-v*.md` (or accepts `-HandoffFile`) and puts its exact path on line 1.
-- **Manual / cross-GUI switch** (e.g., Antigravity ↔ WorkBuddy / Codex / Pi interactive window): Print the exact path `<project-dir>\HANDOFF-v<N>.md` and the ready-to-copy starter prompt from [references/workflow.md](references/workflow.md).
-- Retry rule: **at most 1 retry** at `now + 10s` on unrecoverable hard failure, capped by `relay-retry=1` in the active `HANDOFF-v<N>.md`. Never write `relay-retry=1` on normal completion or chain relay.
-
-### Step 4 — Prune After Commit & Push (Baseline Retention)
-
-After committing and pushing the milestone/task, run:
+所有项目都在根目录创建 `HANDOFF-v<N>.md`，按最大版本号加一，不覆盖旧版本。
+在技能目录运行以下命令，读取 `NEXT_VERSION` 和 `NEXT_FILE`。
 
 ```powershell
-pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/handoff-manager.ps1" -Action prune -ProjectDir "<project-dir>"
+./scripts/handoff-manager.ps1 -Action next -ProjectDir "<项目根目录>"
 ```
 
-This deletes all older intermediate `HANDOFF-v*.md` files and stamps the latest version as `baseline` with the pushed commit SHA.
+按[交接模板](references/workflow.md)记录目标、已定决策、未提交改动、
+验收凭证、故障单、关键文件和获授权的下一步。已有 `WORK.md` 时同步更新。
 
-## Resources
+## 2. 核对质量门禁
 
-- [references/workflow.md](references/workflow.md) — `HANDOFF-v<N>.md` template, auto-relay & manual starter prompts, versioning/pruning rules, `WORK.md` coexistence, `RUNLOG.md`, and retry protocol.
-- [references/hosts.md](references/hosts.md) — Verified adapters for WorkBuddy, Antigravity, Codex CLI, and Pi Agent.
-- [scripts/handoff-manager.ps1](scripts/handoff-manager.ps1) — Version allocator & post-push pruner (`-Action next|latest|prune`, `-DryRun`).
-- [scripts/relay-launch.ps1](scripts/relay-launch.ps1) — Detached delayed launcher (`-TargetHost codex|pi|antigravity`, `-HandoffFile`, `-DryRun`).
+Vibe v4.0 项目有 `Justfile` 或 `vibe.just` 以及 `contracts/.lock`。
+交接前运行 `just verify`，配置 AutoDeBug 时记录最新 `just audit-check` 凭证。
+禁止修改锁文件、锁定契约和 `.autodebug/`。只读接收遵守用户授权范围。
+
+## 3. 启动一次接力
+
+所有写入和检查完成后再启动。新消息首行必须使用实际绝对路径，
+例如 `交接文档：D:\项目\HANDOFF-v2.md`。禁止用 `@HANDOFF.md` 代替。
+
+在 Orca 内接力给 Codex 时，先读取本机 `orca-cli` 指引。
+在原工作区新建聊天，沿用默认模型，不切换焦点、不新建工作树、不派 Worker。
+先预演，确认后去掉 `-DryRun`。仅核对交接时加 `-ReadOnlyReceipt`。
+
+```powershell
+./scripts/relay-launch.ps1 -TargetHost orca -ProjectDir "<项目根目录>" `
+    -Slug handoff -DelaySec 30 -DryRun
+```
+
+- 自动选择最高版本，可用 `-HandoffFile` 指定文件。
+- 回报工作区、聊天句柄和回执路径。`structured + journaled` 仅确认投递。
+  用户要求实测时用 `agent read` 核对首条消息和实际回复。
+  回包异常按[宿主说明](references/hosts.md)核查，禁止重新启动或回退 CLI。
+- 用户明确指定独立 CLI 时使用 `-TargetHost codex -Standalone`。
+  WorkBuddy、Antigravity、Pi 和独立 CLI 的参数见[宿主说明](references/hosts.md)。
+  这些宿主出现不可恢复的硬失败时，按模板最多重试一次。
+- 手动切换时，输出绝对路径和[可复制的开场词](references/workflow.md)。
+
+## 4. 推送后保留基线
+
+仅在交接所属项目的里程碑已经提交并推送后执行。
+先用 `-DryRun` 核对清单，再去掉该参数清理旧版本。
+保留最新文档，标记为 `baseline`，记录已推送的提交号。
+
+```powershell
+./scripts/handoff-manager.ps1 -Action prune -ProjectDir "<项目根目录>" -DryRun
+```

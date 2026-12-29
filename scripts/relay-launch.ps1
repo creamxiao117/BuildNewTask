@@ -1,6 +1,6 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('codex', 'pi', 'antigravity')][string]$TargetHost,
+    [Parameter(Mandatory = $true)][ValidateSet('orca', 'codex', 'pi', 'antigravity')][string]$TargetHost,
     [Parameter(Mandatory = $true)][string]$ProjectDir,
     [Parameter(Mandatory = $true)][string]$Slug,
     [int]$DelaySec = 30,
@@ -8,6 +8,8 @@ param(
     [string]$HandoffFile = '',
     [string]$PromptFile = '',
     [string]$Model = '',
+    [switch]$Standalone,
+    [switch]$ReadOnlyReceipt,
     [switch]$DryRun,
     [switch]$Worker
 )
@@ -16,7 +18,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if (-not (Test-Path -LiteralPath $ProjectDir -PathType Container)) { throw "ProjectDir not found: $ProjectDir" }
-$proj = (Resolve-Path -LiteralPath $ProjectDir).Path
+$proj = [IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath $ProjectDir).Path)
 
 function Resolve-HandoffFile([string]$Dir, [string]$Explicit) {
     if (-not [string]::IsNullOrWhiteSpace($Explicit)) {
@@ -51,6 +53,20 @@ $logFile = Join-Path $logDir "$sessionId-$TargetHost.log"
 $lastMsgFile = Join-Path $logDir "$sessionId-last.md"
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
 
+if ($Standalone -and $TargetHost -ne 'codex') { throw '-Standalone 仅用于独立 Codex CLI。' }
+if ($TargetHost -eq 'codex' -and $env:ORCA_STRUCTURED_SESSION -eq '1' -and !$Standalone -and !$Worker) {
+    $TargetHost = 'orca'
+}
+if ($TargetHost -eq 'orca') {
+    if ($Worker -or $Model) { throw 'Orca 原生接力使用 Codex 默认模型，不接受 -Worker 或 -Model。' }
+    if ($SourceId -eq 'manual' -and $env:ORCA_AGENT_SESSION_ID) { $SourceId = $env:ORCA_AGENT_SESSION_ID }
+    & "$PSScriptRoot/relay-orca.ps1" -ProjectDir $proj -HandoffFile $resolvedHandoff -Version $handoffVer `
+        -SourceId $SourceId -ScheduledAt $scheduledAt -DelaySec $DelaySec -LogDir $logDir `
+        -PromptFile $PromptFile -DryRun:$DryRun -ReadOnlyReceipt:$ReadOnlyReceipt
+    return
+}
+if ($ReadOnlyReceipt) { throw '-ReadOnlyReceipt 仅用于 Orca 原生接力。' }
+
 function Build-DefaultPrompt([string]$Dir, [string]$HandoffPath, [string]$Ver, [string]$Src, [string]$Sched) {
     return @"
 交接文档：$HandoffPath
@@ -81,14 +97,14 @@ if (-not [string]::IsNullOrWhiteSpace($activePromptFile)) {
     $promptText = [IO.File]::ReadAllText($activePromptFile, $utf8NoBom)
 }
 else {
-    $promptText = Build-DefaultPrompt $proj $resolvedHandoff $handoffVer $SourceId $scheduledAt
+    $promptText = Build-DefaultPrompt -Dir $proj -HandoffPath $resolvedHandoff -Ver $handoffVer -Src $SourceId -Sched $scheduledAt
     $activePromptFile = Join-Path $logDir "$sessionId-prompt.md"
 }
 
 $hasGit = Test-Path -LiteralPath (Join-Path $proj '.git')
 $modelDesc = if ($Model) { " --model $Model" } else { '' }
 $planCmd = switch ($TargetHost) {
-    'codex'       { "codex exec -C `"$proj`" -s workspace-write --approve-for-me$(if (-not $hasGit) { ' --skip-git-repo-check' })$modelDesc -o `"$lastMsgFile`" - < `"$activePromptFile`"" }
+    'codex'       { "codex exec -C `"$proj`" --approve-for-me$(if (-not $hasGit) { ' --skip-git-repo-check' })$modelDesc -o `"$lastMsgFile`" - < `"$activePromptFile`"" }
     'pi'          { "pi -p --name `"$relayTitle`" --session-id `"$sessionId`" --approve --mode text$modelDesc -- <prompt>" }
     'antigravity' { "POST http://`$env:ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation (title=`"$relayTitle`")" }
 }
@@ -144,7 +160,7 @@ $psi.WorkingDirectory = $proj; $psi.UseShellExecute = $false
 $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.RedirectStandardInput = ($TargetHost -eq 'codex')
 if ($TargetHost -eq 'codex') {
     $psi.FileName = $bin.Source
-    foreach ($a in @('exec', '-C', $proj, '-s', 'workspace-write', '--approve-for-me')) { $psi.ArgumentList.Add($a) }
+    foreach ($a in @('exec', '-C', $proj, '--approve-for-me')) { $psi.ArgumentList.Add($a) }
     if (-not $hasGit) { $psi.ArgumentList.Add('--skip-git-repo-check') }
     if ($Model) { $psi.ArgumentList.Add('--model'); $psi.ArgumentList.Add($Model) }
     $psi.ArgumentList.Add('-o'); $psi.ArgumentList.Add($lastMsgFile); $psi.ArgumentList.Add('-')

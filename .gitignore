@@ -7,3 +7,6 @@ secrets.vault
 .env
 .env.*
 !.env.example
+
+# 本地检查报告
+/work/check-code-v1/

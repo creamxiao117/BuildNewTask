@@ -1,8 +1,8 @@
-# BuildNewTask v2.1 — Workflow Reference
+# BuildNewTask v2.2 · 交接流程
 
-## `HANDOFF-v<N>.md` Template
+## `HANDOFF-v<N>.md` 模板
 
-Place at the project root for **ALL** projects (`HANDOFF-v1.md`, `HANDOFF-v2.md`, ...). Allocate `<N>` with `scripts/handoff-manager.ps1 -Action next -ProjectDir "<project-dir>"`.
+在项目根目录生成文件，使用 `scripts/handoff-manager.ps1 -Action next` 分配版本。
 
 ```markdown
 # HANDOFF-v<N>.md — 任务交接文档（`active`）
@@ -44,17 +44,18 @@ Place at the project root for **ALL** projects (`HANDOFF-v1.md`, `HANDOFF-v2.md`
 - `<timestamp>` `<source-id>` 生成 `HANDOFF-v<N>.md`
 ```
 
-## Versioning, `WORK.md` Coexistence & Post-Push Pruning
+## 版本管理与基线
 
-1. **Always increment during iteration**: While work is uncommitted or unpushed, each new handoff creates `HANDOFF-v<max+1>.md` without overwriting older versions.
-2. **If `WORK.md` exists** (e.g., Legacy `-NoHttp` repos): Keep `WORK.md` as the concise project state summary and sync it alongside the new `HANDOFF-v<N>.md`. The new window still reads `HANDOFF-v<N>.md` first via its absolute path on line 1.
-3. **Prune after commit & push**: Run `scripts/handoff-manager.ps1 -Action prune -ProjectDir "<project-dir>"` (preview with `-DryRun` first if desired). It removes all older `HANDOFF-v*.md` files, marks the single latest file as `` `baseline` ``, and updates `基线提交（Base Commit）` to the short commit SHA.
+1. 每次交接创建 `HANDOFF-v<max+1>.md`，不覆盖历史版本。
+2. 已有 `WORK.md` 的项目同步简要状态。新窗口仍然先读交接文档。
+3. 项目提交并推送后用 `handoff-manager.ps1 -Action prune` 清理旧版本。
+   先加 `-DryRun` 预览。脚本保留最新文档并标为 `baseline`。
 
-> Commit note: If you want the pushed baseline SHA recorded cleanly inside the retained `HANDOFF-v<N>.md`, pass `-BaselineCommit <sha>` or run `prune` right after pushing and include it in a tiny baseline commit when appropriate.
+可用 `-BaselineCommit <sha>` 指定已推送的基线提交号，默认取当前 HEAD。
 
-## Universal Auto-Relay Prompt Template
+## 通用自动接力模板
 
-Use across all 4 hosts (line 1 MUST be the exact file path — NEVER `@HANDOFF.md`):
+Orca 原生聊天使用 [原生接力流程](hosts.md)，仅发送简短指令和版本化文件路径。投递状态未知时不得使用下方通用重试协议。其余宿主使用以下模板。
 
 ```text
 交接文档：<project-dir>\HANDOFF-v<N>.md
@@ -64,31 +65,39 @@ Use across all 4 hosts (line 1 MUST be the exact file path — NEVER `@HANDOFF.m
 计划触发时间（scheduledAt）：<scheduledAt>
 
 先完整读取上方绝对路径的交接文档（以及项目根存在的 AGENTS.md / WORK.md）；不要依赖 @ 文件引用。
-若项目根存在 RUNLOG.md：接力开始时先在顶部（最新在上，# RUNLOG.md 标题正下方）追加一条「接力开始」记录（用 shell 取当前时间、来源窗口标识、交接版本、目标摘要、当前状态）；结束时在顶部追加「接力结束 — 结论」（做了什么、产物清单、是否继续接力）。
-若项目启用 Vibe v4.0 + AutoDeBug（存在 Justfile 与 .autodebug/）：接盘后先运行 `just audit-check` 核对现场凭证是否新鲜；严禁修改 `contracts/.lock`、已锁定契约文件或 `.autodebug/`；交付前运行 `just verify` / `just audit` 确认通过。
+若项目根存在 RUNLOG.md，在标题下方按最新在上记录接力开始和结束。
+开始时记录系统时间、来源窗口、版本、目标和当前状态。
+结束时记录结论、产物及是否继续接力。
+若存在 Justfile 与 .autodebug/，先用 `just audit-check` 核对凭证。
+禁止修改 `contracts/.lock`、锁定契约或 `.autodebug/`。
+交付前运行 `just verify` 与 `just audit`。
 严格基于交接文档直接自主推进任务，不要重新提问已拍板事项。
-每完成一个阶段更新当前交接文档（若项目使用 WORK.md 同步更新）；如需再次换窗口接力，必须先用 `handoff-manager.ps1 -Action next` 生成递增版本的新 `HANDOFF-v<N+1>.md`，并在新对话首行写入新文档绝对路径。
-提交并推送后，运行 `handoff-manager.ps1 -Action prune -ProjectDir "<project-dir>"` 清理历史中间版本，仅保留最新基线 `HANDOFF-v<N>.md`。
+每完成一阶段，更新交接文档并同步已有 WORK.md。
+再次接力时先用 `handoff-manager.ps1 -Action next` 分配新版本，
+生成 `HANDOFF-v<N+1>.md`，在新对话首行写入绝对路径。
+提交并推送后运行 `handoff-manager.ps1 -Action prune`，只保留最新基线。
 完成后标明 DONE，不再调度下一次接力，并给出简洁的结论与产物清单。
 
 ## 失败重试协议（仅 1 次，且与正常完成区分）
 若本窗口因不可恢复的硬失败无法完成接力（例如交接文档缺失/不可读、或关键工具/命令硬阻塞）：
-1. 检查交接文档是否含标记 `relay-retry=1`：若已存在，放弃——在 RUNLOG.md 顶部追加「接力结束：失败（重试已用尽）」，不再调度任何重试。
-2. 若不存在：在交接文档接力记录区写入 `relay-retry=1`，记录失败原因；若当前宿主支持延时重试则调度 1 次 `now+10s` 同模板重试，否则停机交由人类处理。
+1. 若文档中已有 `relay-retry=1`，停止重试。在已有 RUNLOG.md 记录重试已用尽。
+2. 否则写入 `relay-retry=1` 并记录原因。支持延时重试时 10 秒后重试一次，
+   否则停止，交由用户处理。
 注意：正常的任务成功完成 / 链式接力 / DONE 都不写 `relay-retry`。
 ```
 
-## Manual Cross-Agent Copy-Paste Starter Prompt
+## 手动切换时的开场词
 
-When manually opening a new chat (same Agent or switching GUI apps), print this exact block for the user:
+手动打开新对话时，将以下内容替换为实际路径后交给用户。
 
 ```text
 交接文档：<project-dir>\HANDOFF-v<N>.md
 
-请完整读取上方路径的交接文档（及项目根存在的 AGENTS.md），严格基于其中的状态、已拍板决策与下一步无缝续跑，不要重复追问已确定事项。若项目含 Justfile 与 .autodebug/，先运行 just audit-check 核对现场凭证。
+请完整读取上方文档及项目根已有的 AGENTS.md，按已拍板决策和授权的下一步继续。
+不要重复追问已确定事项。若有 Justfile 与 .autodebug/，先用 just audit-check 核对凭证。
 ```
 
-## `RUNLOG.md` Convention (Append Newest on Top)
+## `RUNLOG.md` 记录方式（最新在上）
 
 ```markdown
 ## <timestamp> 接力开始（来源窗口 <source-id> / v<N>）
@@ -105,15 +114,20 @@ When manually opening a new chat (same Agent or switching GUI apps), print this 
 - 是否继续接力：<是（新版本 HANDOFF-v<N+1>.md） / 否（DONE）>
 ```
 
-## Vibe v4.0 & AutoDeBug Compatibility Rules
+## Vibe v4.0 与 AutoDeBug
 
-- Relay windows must never edit `contracts/.lock`, frozen contracts, or `.autodebug/`; raise `[CONTRACT_PROPOSAL]` for human review instead.
-- On 3 consecutive `just verify` failures on the same item, stop, capture `autodebug incident capture --project . --from-receipt latest`, log facts to `RUNLOG.md`, and hand control to the human.
+- 禁止修改 `contracts/.lock`、锁定契约或 `.autodebug/`。
+  确需修改时提出 `[CONTRACT_PROPOSAL]` 供用户审核。
+- 同一项连续三次 `just verify` 失败时停止。
+  运行 `autodebug incident capture --project . --from-receipt latest`，
+  把事实记入 `RUNLOG.md`，交回用户处理。
 
-## Scheduling & Edge Cases
+## 调度与异常处理
 
-- Compute `scheduledAt` **after** all prep writes finish:
-  - PowerShell: `[DateTimeOffset]::Now.AddSeconds(30).ToString('yyyy-MM-ddTHH:mm:ss')`
-  - Linux/macOS: `date -d '+30 sec' +%Y-%m-%dT%H:%M:%S`
-- **No `@HANDOFF.md`**: Always pass the explicit full path on line 1 because `@` in clients like Antigravity only targets rules and conversations.
-- **No silent overwrites**: If the target `HANDOFF-v<N>.md` is missing or unreadable when the new window opens, stop and log the failure rather than guessing prior context.
+- 完成准备工作后计算 `scheduledAt`。
+  - PowerShell 用 `[DateTimeOffset]::Now.AddSeconds(30)`，
+    格式为 `yyyy-MM-ddTHH:mm:ss`。
+  - GNU date 用 `date -d '+30 sec' +%Y-%m-%dT%H:%M:%S`。
+  - macOS 用 `date -v+30S +%Y-%m-%dT%H:%M:%S`。
+- 首行写绝对路径。Antigravity 等客户端无法通过 `@HANDOFF.md` 引用任意文件。
+- 文件缺失或不可读时停止，按授权记录失败。不得猜测上次任务状态。

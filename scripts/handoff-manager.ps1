@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][ValidateSet('next', 'latest', 'prune')][string]$Action,
     [Parameter(Mandatory = $true)][string]$ProjectDir,
@@ -16,7 +16,7 @@ if (-not (Test-Path -LiteralPath $ProjectDir -PathType Container)) {
 $proj = (Resolve-Path -LiteralPath $ProjectDir).Path
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
 
-function Get-HandoffItems([string]$Dir) {
+function Get-HandoffItem([string]$Dir) {
     $matched = [Collections.Generic.List[object]]::new()
     foreach ($f in (Get-ChildItem -LiteralPath $Dir -File -ErrorAction Stop)) {
         if ($f.Name -match '^HANDOFF-v(\d+)\.md$') {
@@ -42,7 +42,7 @@ function Resolve-BaselineSha([string]$Dir, [string]$ExplicitCommit) {
     return 'uncommitted'
 }
 
-$items = @(Get-HandoffItems $proj)
+$items = @(Get-HandoffItem $proj)
 
 switch ($Action) {
     'next' {

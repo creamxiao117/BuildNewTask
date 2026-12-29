@@ -1,89 +1,98 @@
-# BuildNewTask v2.1 — 4-Host Relay Adapters
+# BuildNewTask v2.2 · 接力适配器
 
-Verified host-specific invocation contracts (Windows `pwsh` 7+ primary). All 4 hosts share the same rule: **generate `HANDOFF-v<N>.md` first, put its exact absolute file path on line 1 of the new chat (never `@HANDOFF.md`), and prune older versions after commit & push**.
+先生成 `HANDOFF-v<N>.md`。新对话首行写交接文档绝对路径。
+提交并推送后才可清理旧版本。以下命令从技能目录运行。
 
----
+## Orca 原生 Codex 聊天
 
-## 0. Version Helper (`scripts/handoff-manager.ps1`)
+安装目录为 `~/.codex/skills/build-new-task`。
+Windows 使用 PowerShell 7.3+。先用当前 Orca CLI 读取 `skills get orca-cli`。
+下面的预演不会创建会话，正式投递去掉 `-DryRun`。
 
 ```powershell
-# Allocate next version before writing a handoff doc
-pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/handoff-manager.ps1" -Action next -ProjectDir "<project-dir>"
-
-# Inspect latest existing version
-pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/handoff-manager.ps1" -Action latest -ProjectDir "<project-dir>"
-
-# After commit & push: keep only the latest baseline HANDOFF-v<N>.md
-pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/handoff-manager.ps1" -Action prune -ProjectDir "<project-dir>" -DryRun
-pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/handoff-manager.ps1" -Action prune -ProjectDir "<project-dir>"
+./scripts/relay-launch.ps1 -TargetHost orca -ProjectDir "<项目根目录>" `
+    -Slug handoff -DelaySec 30 -DryRun
 ```
 
----
+- Orca 结构化会话内的 `-TargetHost codex` 默认也走原生聊天。
+  原生接力不覆盖模型。用 `-HandoffFile` 指定项目根目录下的版本。
+- 只读接收加 `-ReadOnlyReceipt`。该开关限制提示词，实际权限由 Orca 管理。
+  自定义 `-PromptFile` 首行必须完全匹配，不能与只读模式混用。
+- 前台等待指定秒数，复核文档和本地工作区后调用一次
+  `agent launch --agent codex --surface chat`，不切换焦点。
+  回执位于 `%TEMP%\build-new-task-logs\orca-v*-*.json`。
+  回执保留期间同一路径拒绝重复启动。新交接使用下一版本。
+- 只有指定工作区的 `structured` 聊天、有有效句柄且提示词为 `journaled`
+  才确认投递。实测用 `agent read orca_session_id:<id> --json` 核对首行和回复。
+- 终端回退、空回执或状态未知时，先检查
+  `agent list --worktree <selector> --json`，不得重开或自动改走 CLI。
+  仅在 Orca 明确返回丢失回包的 operationId 时，按其指引在原目录、原主机
+  以原参数和 `--retry-launch <operationId>` 恢复同一次请求。
 
-## 1. WorkBuddy (Native One-Time Automation)
+离线复核已保存的投递回执不会打开窗口。工作区 ID 取自 `worktree show`。
 
-- **Skill dir**: `~/.workbuddy/skills/build-new-task`
-- **Launch** (after writing `HANDOFF-v<N>.md` and finishing checks):
-  - Tool: `automation_update`
-  - `mode`: `"create"`
-  - `name`: `"接力-<task-slug>"`
-  - `scheduleType`: `"once"`
-  - `scheduledAt`: shell timestamp `now + 30s` (`yyyy-MM-ddTHH:mm:ss`)
-  - `cwds`: project root path
-  - `status`: `"ACTIVE"`
-  - `prompt`: universal template from `references/workflow.md` (line 1 = `交接文档：<project-dir>\HANDOFF-v<N>.md`)
+```powershell
+./scripts/read-orca-receipt.ps1 -Path "<回执路径>" -WorktreeId "<工作区 ID>"
+```
 
----
+## 版本管理
 
-## 2. Antigravity (Native `schedule` + `ConversationService`)
+```powershell
+$manager = './scripts/handoff-manager.ps1'
+& $manager -Action next -ProjectDir "<项目根目录>"
+& $manager -Action latest -ProjectDir "<项目根目录>"
+& $manager -Action prune -ProjectDir "<项目根目录>" -DryRun
+```
 
-- **Skill dir**: `~/.gemini/config/skills/build-new-task`
-- **Env vars**: `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, `ANTIGRAVITY_PROJECT_ID`, `ANTIGRAVITY_CONVERSATION_ID`
-- **Launch** (never use shell `sleep`):
-  1. Call `schedule(DurationSeconds=30, Prompt="Fire relay 接力-<slug> ...")` and end turn.
-  2. On wakeup, POST UTF-8 encoded JSON bytes (`[Text.Encoding]::UTF8.GetBytes(...)`) to:
-     `http://$env:ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation`
-     Headers:
-     - `Content-Type: application/json; charset=utf-8`
-     - `Connect-Protocol-Version: 1`
-     - `x-antigravity-csrf-token: $env:ANTIGRAVITY_CSRF_TOKEN`
-     Body:
-     `{"projectId":"...","title":"接力-<slug>","model":"flash","tags":["relay","build-new-task"],"prompt":[{"text":"交接文档：<project-dir>\\HANDOFF-v<N>.md\n..."}]}`
-  3. Optional audit: poll `ConversationService/GetConversation` via `schedule(DurationSeconds=25)` until `RUN_STATE_IDLE`.
-- **Direct helper**: `scripts/relay-launch.ps1 -TargetHost antigravity -ProjectDir <dir> -Slug <slug> -DelaySec 0` (auto-discovers latest `HANDOFF-v*.md`, or pass `-HandoffFile`).
+## WorkBuddy
 
----
+安装目录为 `~/.workbuddy/skills/build-new-task`。
+完成写入和检查后调用一次 `automation_update`。
 
-## 3. OpenAI Codex CLI (`codex`)
+- 使用 `mode="create"`、`scheduleType="once"` 和 `status="ACTIVE"`。
+- `name` 为 `接力-<slug>`，`cwds` 指向项目根目录。
+- `scheduledAt` 取当前时间加 30 秒，格式为 `yyyy-MM-ddTHH:mm:ss`。
+- `prompt` 使用[通用模板](workflow.md)，首行写版本化文件绝对路径。
 
-- **Skill dir**: `~/.codex/skills/build-new-task`
-- **Launch** (detached delayed worker, returns immediately):
-  ```powershell
-  pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/relay-launch.ps1" `
-    -TargetHost codex -ProjectDir "<project-dir>" -Slug "<slug>" -DelaySec 30
-  ```
-- Optional flags: `-HandoffFile "<path>"`, `-Model <model>`, `-DryRun`.
-- Auto-discovers the highest `HANDOFF-v*.md` in `<project-dir>` and passes it on line 1 via stdin UTF-8 prompt.
-- Uses `--skip-git-repo-check` automatically when `<project-dir>/.git` is absent.
-- Logs & prompt file stored under `%TEMP%\build-new-task-logs\`.
+## Antigravity
 
----
+安装目录为 `~/.gemini/config/skills/build-new-task`。
+使用 `ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN`、
+`ANTIGRAVITY_PROJECT_ID` 和 `ANTIGRAVITY_CONVERSATION_ID`。
 
-## 4. Pi Agent (`pi`)
+1. 调用 `schedule(DurationSeconds=30, Prompt="Fire relay 接力-<slug>")`
+   后结束当前轮次。不要用 shell 休眠。
+2. 唤醒后使用下方命令立即发送请求。脚本以 UTF-8 JSON 调用
+   `http://$env:ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation`。
+   请求头包括 `Content-Type: application/json; charset=utf-8`、
+   `Connect-Protocol-Version: 1` 和 `x-antigravity-csrf-token`。
+   请求体包含项目 ID、标题、模型、标签和提示词。
+3. 可选用 `schedule(DurationSeconds=25)` 轮询
+   `ConversationService/GetConversation`，直到 `RUN_STATE_IDLE`。
 
-- **Skill dir**: `~/.pi/agent/skills/build-new-task`
-- **Launch** (detached delayed worker, returns immediately):
-  ```powershell
-  pwsh -NoLogo -NoProfile -File "<skill-dir>/scripts/relay-launch.ps1" `
-    -TargetHost pi -ProjectDir "<project-dir>" -Slug "<slug>" -DelaySec 30
-  ```
-- Optional flags: `-HandoffFile "<path>"`, `-Model <provider/id>`, `-DryRun`.
-- Auto-discovers the highest `HANDOFF-v*.md` in `<project-dir>` and passes the explicit path on line 1 via `-- <prompt>`.
-- stdout & stderr captured to `%TEMP%\build-new-task-logs\relay-pi-<slug>-<ts>-pi.log`.
+```powershell
+./scripts/relay-launch.ps1 -TargetHost antigravity -ProjectDir "<项目根目录>" `
+    -Slug "<slug>" -DelaySec 0
+```
 
----
+## 独立 Codex CLI 和 Pi Agent
 
-## Cross-Host Handoff (Automated & Manual GUI)
+安装目录分别为 `~/.codex/skills/build-new-task` 和
+`~/.pi/agent/skills/build-new-task`。按目标选其中一条，先加 `-DryRun` 预演。
 
-- **Automated CLI relay**: Write `HANDOFF-v<N>.md` (and sync `WORK.md` if present), run `just verify` / `just audit-check` if applicable, then run `scripts/relay-launch.ps1 -TargetHost <codex|pi|antigravity> ...` (`-DryRun` first when testing a new project path).
-- **Manual cross-GUI switch**: Always output the full absolute path `<project-dir>\HANDOFF-v<N>.md` plus the copy-paste starter block from `references/workflow.md` so the user can paste it straight into any fresh chat window.
+```powershell
+./scripts/relay-launch.ps1 -TargetHost codex -Standalone `
+    -ProjectDir "<项目根目录>" -Slug "<slug>" -DelaySec 30
+
+./scripts/relay-launch.ps1 -TargetHost pi -ProjectDir "<项目根目录>" `
+    -Slug "<slug>" -DelaySec 30
+```
+
+两者都延迟在后台运行，可用 `-HandoffFile` 和 `-Model`。
+默认选择最高版本。日志与提示词保存在 `%TEMP%\build-new-task-logs\`。
+Codex 从标准输入读取 UTF-8 提示词。无 `.git` 时添加 `--skip-git-repo-check`。
+Pi 使用 `-- <prompt>` 传递提示词。
+
+## 手动切换宿主
+
+输出交接文档完整绝对路径和[开场词](workflow.md)，供用户粘贴到新对话。
