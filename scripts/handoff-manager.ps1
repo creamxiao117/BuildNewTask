@@ -66,7 +66,7 @@ switch ($Action) {
             exit 0
         }
         $latest = $items[-1]
-        $older = if ($items.Count -gt 1) { @($items[0..($items.Count - 2)]) } else { @() }
+        $older = @(if ($items.Count -gt 1) { $items[0..($items.Count - 2)] })
         $sha = Resolve-BaselineSha $proj $BaselineCommit
 
         if ($DryRun) {
